@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
 import aiohttp
 from yarl import URL
 
-from .api_constants import BASE_URL, IDENTITY_BASE, USER_AGENT, VEHICLES_PATH
+from .api_constants import BASE_URL, IDENTITY_BASE, IDENTITY_HOSTS, USER_AGENT, VEHICLES_PATH
 from .api_identity import (
     _form_payload,
     _login_error,
@@ -30,7 +30,7 @@ MAX_REDIRECTS = 10
 
 
 def _validate_login_url(url: str, *, portal_base_url: str = BASE_URL) -> None:
-    if login_origin(url) in trusted_portal_origins(portal_base_url) | {IDENTITY_BASE}:
+    if login_origin(url) in trusted_portal_origins(portal_base_url) | IDENTITY_HOSTS:
         return
     try:
         host = urlparse(url).hostname or "<invalid>"
@@ -105,11 +105,11 @@ class PortalLogin:
                 LOG.info("Skipping optional marketing consent through its Identity callback")
                 url = callback
                 method, data = "GET", None
-            if method == "POST" and login_origin(url) != IDENTITY_BASE:
+            if method == "POST" and login_origin(url) not in IDENTITY_HOSTS:
                 raise AuthError("Refusing to send Identity form data outside the Identity host")
             request_headers = dict(headers)
             if method == "POST":
-                request_headers["Origin"] = IDENTITY_BASE
+                request_headers["Origin"] = login_origin(url)
             request = (
                 self.session.post(url, data=data, headers=request_headers, allow_redirects=False)
                 if method == "POST"
@@ -143,6 +143,15 @@ class PortalLogin:
         signin = await self._request(authorize_url)
         self._check_status(signin)
         fields, action = _login_fields(signin.html)
+        if {"state", "username", "password"} <= fields.keys() and "hmac" not in fields:
+            # New universal login page: e-mail and password in a single form.
+            fields.update(username=self.config.email, password=self.config.password, action="default")
+            landing = await self._request(urljoin(signin.url, action or ""), data=fields, referer=signin.url)
+        else:
+            landing = await self._classic_login(signin, fields, action)
+        await self._finish(landing)
+
+    async def _classic_login(self, signin: _LoginResponse, fields, action) -> _LoginResponse:
         if "hmac" not in fields or "_csrf" not in fields:
             raise AuthError(f"Could not parse sign-in form, found fields: {sorted(fields)}")
         fields["email"] = self.config.email
@@ -158,6 +167,9 @@ class PortalLogin:
             urljoin(password_form.url, action) if action else password_form.url.split("?", 1)[0],
             data=fields, referer=password_form.url,
         )
+        return landing
+
+    async def _finish(self, landing: _LoginResponse) -> None:
         completed_steps: set[str] = set()
         while True:
             self._check_status(landing)

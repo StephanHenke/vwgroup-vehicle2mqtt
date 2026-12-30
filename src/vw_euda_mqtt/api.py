@@ -12,12 +12,13 @@ import hashlib
 import uuid
 import zipfile
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urljoin, parse_qs, urlencode, urlparse
 from xml.etree import ElementTree
 
 import aiohttp
 
 from .api_constants import (
+    IDENTITY_HOSTS,
     BASE_URL, BRAND_CLIENT_IDS, BRAND_STATE_ALIASES, IDENTITY_BASE,
     OIDC_AUTHORIZE_URL, OIDC_CLIENT_ID, OIDC_SCOPE, OIDC_REDIRECT_URI,
     VEHICLES_PATH, RELATION_PATH, METADATA_PATH, LIST_PATH, DOWNLOAD_PATH,
@@ -31,7 +32,7 @@ from .api_identity import (
 )
 from .api_models import ApiError, AuthError, PortalConfig
 from .api_login import PortalLogin
-from .api_portal import normalize_portal_base_url
+from .api_portal import login_origin, normalize_portal_base_url
 
 LOG = logging.getLogger(__name__)
 
@@ -122,27 +123,22 @@ class EudaApiClient:
         return f"{OIDC_AUTHORIZE_URL}?{urlencode(params)}"
 
     async def _get_authorize_url(self) -> str:
+        # The portal only accepts logins it started itself: this request also
+        # stores its login_nonce cookie in the session.
         brand = self._config.brand.upper()
-        if brand in BRAND_CLIENT_IDS:
-            return self._build_authorize_url()
-        redirect_url = f"{self._base_url}/services/redirect/authentication?{urlencode({'brand': brand, 'method': 'login'})}"
-        try:
-            async with await self._get(
-                redirect_url,
-                headers={"Referer": f"{self._base_url}/{self._config.country}/{self._config.language}/login.html"},
-            ) as resp:
-                parsed = urlparse(str(resp.url))
-                query = parse_qs(parsed.query)
-                redirect = (query.get("redirect") or [""])[0]
-                if redirect:
-                    LOG.debug(
-                        "Using %s brand authorize URL from portal redirect",
-                        brand,
-                    )
-                    return redirect
-        except aiohttp.ClientError as err:
-            LOG.debug("Could not fetch brand authorize URL, using fallback: %s", err)
-        return self._build_authorize_url()
+        query = urlencode({"brand": BRAND_STATE_ALIASES.get(brand, brand), "method": "login"})
+        async with await self._get(
+            f"{self._base_url}/services/redirect/authentication?{query}",
+            headers={"Referer": f"{self._base_url}/de/en/login.html"},
+            allow_redirects=False,
+        ) as resp:
+            if resp.status not in (301, 302, 303, 307, 308):
+                raise AuthError(f"Portal did not start the login (HTTP {resp.status})")
+            location = urljoin(str(resp.url), resp.headers.get("Location") or "")
+        url = (parse_qs(urlparse(location).query).get("redirect") or [location])[0]
+        if login_origin(url) not in IDENTITY_HOSTS:
+            raise AuthError("Portal started the login at an unexpected host")
+        return url
 
     async def _get_json(
         self,

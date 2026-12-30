@@ -5,7 +5,7 @@ import io
 import unittest
 import zipfile
 from http.cookies import SimpleCookie
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlencode, parse_qs, urlencode, urlparse
 
 import aiohttp
 from yarl import URL
@@ -72,6 +72,12 @@ class Session:
         self.session_check = Response(self.session_check_url)
 
     def _request(self, method, url, **kwargs):
+        if "/services/redirect/authentication" in str(url):
+            from vw_euda_mqtt.api_constants import BRAND_CLIENT_IDS
+            brand = parse_qs(urlparse(str(url)).query)["brand"][0]
+            base = str(url).split("/services/")[0]
+            query = urlencode({"client_id": BRAND_CLIENT_IDS[brand], "redirect_uri": base + "/login"})
+            return Response(str(url), 302, location=f"{AUTHORIZE}?{query}")
         self.calls.append((method, str(url), kwargs))
         if str(url) == USER_PAGE:
             return Response(USER_PAGE, self.cms_status)
@@ -401,8 +407,6 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
             await client.async_login()
             query = parse_qs(urlparse(session.calls[0][1]).query)
             self.assertTrue(query["client_id"][0].startswith(prefix))
-            state_brand = "VOLKSWAGEN_PASSENGER_CARS" if brand == "VOLKSWAGEN" else brand
-            self.assertEqual(query["state"], [f"de__de__{state_brand}"])
             for _, _, kwargs in session.calls:
                 self.assertEqual(kwargs["headers"]["User-Agent"], USER_AGENT)
                 if "Accept-Language" in kwargs["headers"]:
@@ -419,3 +423,24 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         session.responses = [Response(url, 403), *responses, Response(url, 403)]
         with self.assertRaises(ApiError):
             await client._get_json(url)
+
+
+class UniversalLoginTest(unittest.IsolatedAsyncioTestCase):
+    async def test_new_identity_host_single_form(self):
+        from vw_euda_mqtt.api_login import PortalLogin, _LoginResponse
+        from vw_euda_mqtt.api_models import PortalConfig
+        login = PortalLogin(None, PortalConfig(email="a@b.de", password="pw", brand="VOLKSWAGEN", country="de", language="de"))
+        page = "https://group.identity.vwgroup.io/u/login?state=x"
+        html = '<form><input name="state" value="x"><input name="username"><input name="password"></form>'
+        sent = []
+        async def request(url, *, data=None, referer=None):
+            sent.append((url, data))
+            if data is None:
+                return _LoginResponse(page, 200, html)
+            return _LoginResponse(BASE_URL + "/services/callbacklogin", 302, "", True)
+        async def verify():
+            pass
+        login._request, login._verify_session = request, verify
+        await login.login("https://group.identity.vwgroup.io/authorize")
+        self.assertEqual(sent[1][0], page)
+        self.assertEqual(sent[1][1]["username"], "a@b.de")
