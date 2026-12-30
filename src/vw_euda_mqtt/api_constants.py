@@ -7,6 +7,7 @@ from . import __version__
 BASE_URL = "https://eu-data-act.vwgroup-datahub.com"
 LEGACY_BASE_URL = "https://eu-data-act.drivesomethinggreater.com"
 IDENTITY_BASE = "https://identity.vwgroup.io"
+IDENTITY_HOSTS = frozenset((IDENTITY_BASE, "https://group.identity.vwgroup.io"))
 OIDC_AUTHORIZE_URL = IDENTITY_BASE + "/oidc/v1/authorize"
 OIDC_CLIENT_ID = "9b58543e-1c15-4193-91d5-8a14145bebb0@apps_vw-dilab_com"
 OIDC_SCOPE = "openid cars profile"
